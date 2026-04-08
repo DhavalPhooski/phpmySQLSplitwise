@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple Splitwise</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f7f6;
+            color: #333;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 620px;
+            margin: 0 auto;
+            background: white;
+            padding: 24px;
+            border-radius: 10px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        h1, h2, h3 { color: #5bc5a7; margin-top: 0; }
+        hr { border: none; border-top: 1px solid #eee; margin: 20px 0; }
+
+        button {
+            background-color: #5bc5a7;
+            color: white;
+            border: none;
+            padding: 10px 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 0.95em;
+        }
+        button:hover { background-color: #4aa88e; }
+        .btn-sm   { padding: 4px 10px; font-size: 0.85em; }
+        .btn-back { background-color: #888; }
+        .btn-del  { background-color: #e74c3c; }
+        .btn-edit { background-color: #f39c12; }
+
+        input[type="text"], input[type="number"], select {
+            width: 100%;
+            padding: 9px;
+            margin: 4px 0 14px 0;
+            border: 1px solid #ccc;
+            border-radius: 5px;
+            font-size: 0.95em;
+        }
+        label { font-size: 0.9em; font-weight: bold; }
+
+        .hidden { display: none; }
+        .flex   { display: flex; gap: 10px; align-items: center; }
+        .flex-between { display: flex; justify-content: space-between; align-items: center; }
+
+        ul { list-style: none; padding: 0; margin: 0; }
+        li {
+            background: #f9f9f9;
+            margin-bottom: 8px;
+            padding: 10px 12px;
+            border-radius: 6px;
+            border-left: 4px solid #5bc5a7;
+        }
+
+        .section-box { padding: 15px; border-radius: 8px; margin-bottom: 10px; }
+        .box-yellow  { background: #fff3cd; }
+        .box-green   { background: #eef9f6; }
+
+        .checkbox-group label { font-weight: normal; margin-right: 14px; }
+
+        #toast {
+            position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+            background: #333; color: #fff;
+            padding: 10px 20px; border-radius: 6px;
+            opacity: 0; transition: opacity 0.3s;
+            pointer-events: none; z-index: 999;
+        }
+        #toast.show { opacity: 1; }
+
+        .spinner { text-align: center; padding: 20px; color: #888; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+
+    <!-- ═══════════════ HOME VIEW ═══════════════ -->
+    <div id="home-view">
+        <h1>🧾 My Groups</h1>
+        <div class="flex" style="margin-bottom:16px;">
+            <input type="text" id="new-group-name" placeholder="e.g., Goa Trip, Apartment" style="margin:0;">
+            <button onclick="createGroup()">+ Create</button>
+        </div>
+        <ul id="groups-list"><li class="spinner">Loading…</li></ul>
+    </div>
+
+    <!-- ═══════════════ GROUP VIEW ═══════════════ -->
+    <div id="group-view" class="hidden">
+        <button class="btn-back" onclick="goBack()">← Back</button>
+        <h1 id="group-title" style="margin-top:14px;"></h1>
+
+        <!-- People -->
+        <h3>👥 People</h3>
+        <div class="section-box box-yellow">
+            <ul id="people-list"></ul>
+            <div class="flex" style="margin-top:10px;">
+                <input type="text" id="new-person-name" placeholder="Add person…" style="margin:0;">
+                <button onclick="addPerson()">Add</button>
+            </div>
+        </div>
+
+        <hr>
+
+        <!-- Add Expense -->
+        <h3>➕ Add New Expense</h3>
+        <div class="section-box box-green">
+            <label>Description</label>
+            <input type="text" id="expense-desc" placeholder="e.g., Dinner, Taxi">
+
+            <label>Amount (₹)</label>
+            <input type="number" id="expense-amount" placeholder="0.00" min="0" step="0.01">
+
+            <label>Who Paid?</label>
+            <select id="expense-payer"></select>
+
+            <label>Split equally among:</label>
+            <div class="checkbox-group" id="expense-split-among"></div>
+
+            <button onclick="addExpense()">Add Expense</button>
+        </div>
+
+        <hr>
+
+        <!-- Balances -->
+        <h3>💸 Who Owes Whom</h3>
+        <ul id="balances-list"></ul>
+
+        <hr>
+
+        <!-- Expense Log -->
+        <h3>📋 All Expenses</h3>
+        <ul id="expenses-log"></ul>
+    </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  CONFIG — adjust if your PHP files live in a sub-folder
+// ═══════════════════════════════════════════════════════════════
+const API = {
+    groups:   'api/groups.php',
+    people:   'api/people.php',
+    expenses: 'api/expenses.php',
+};
+
+// ── In-memory cache for current group ───────────────────────
+let state = {
+    currentGroupId:   null,
+    currentGroupName: '',
+    people:   [],   // [{id, name}, ...]
+    expenses: [],   // [{id, description, amount, payer_id, payer_name, split_among:[{id,name}], created_at}]
+};
+
+// ═══════════════════════════════════════════════════════════════
+//  UTILITY
+// ═══════════════════════════════════════════════════════════════
+function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+async function api(endpoint, method = 'GET', body = null) {
+    const opts = { method, headers: { 'Content-Type': 'application/json' } };
+    if (body) opts.body = JSON.stringify(body);
+    const res = await fetch(endpoint, opts);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Server error');
+    return json;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  HOME — GROUPS
+// ═══════════════════════════════════════════════════════════════
+async function loadGroups() {
+    try {
+        const data = await api(API.groups);
+        renderGroups(data.groups);
+    } catch (e) { toast('Error loading groups: ' + e.message); }
+}
+
+function renderGroups(groups) {
+    const list = document.getElementById('groups-list');
+    if (!groups.length) { list.innerHTML = '<li>No groups yet. Create one above!</li>'; return; }
+    list.innerHTML = groups.map(g => `
+        <li class="flex-between">
+            <strong>${esc(g.name)}</strong>
+            <div style="display:flex;gap:6px;">
+                <button class="btn-sm" onclick="openGroup(${g.id}, '${esc(g.name)}')">Open</button>
+                <button class="btn-sm btn-del" onclick="deleteGroup(${g.id})">Delete</button>
+            </div>
+        </li>`).join('');
+}
+
+async function createGroup() {
+    const input = document.getElementById('new-group-name');
+    const name  = input.value.trim();
+    if (!name) return toast('Enter a group name.');
+
+    try {
+        const data = await api(API.groups, 'POST', { name });
+        input.value = '';
+        toast('Group created!');
+        loadGroups();
+    } catch(e) { toast(e.message); }
+}
+
+async function deleteGroup(id) {
+    if (!confirm('Delete this group and all its expenses?')) return;
+    try {
+        await api(API.groups, 'DELETE', { id });
+        loadGroups();
+    } catch(e) { toast(e.message); }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  GROUP VIEW
+// ═══════════════════════════════════════════════════════════════
+async function openGroup(id, name) {
+    state.currentGroupId   = id;
+    state.currentGroupName = name;
+    document.getElementById('group-title').textContent = name;
+    document.getElementById('home-view').classList.add('hidden');
+    document.getElementById('group-view').classList.remove('hidden');
+    await refreshGroup();
+}
+
+async function refreshGroup() {
+    await Promise.all([ loadPeople(), loadExpenses() ]);
+}
+
+function goBack() {
+    state.currentGroupId = null;
+    document.getElementById('group-view').classList.add('hidden');
+    document.getElementById('home-view').classList.remove('hidden');
+    loadGroups();
+}
+
+// ───────────────── PEOPLE ────────────────────────────────────
+async function loadPeople() {
+    try {
+        const data = await api(API.people + '?group_id=' + state.currentGroupId);
+        state.people = data.people;
+        renderPeople();
+        updateExpenseForm();
+    } catch(e) { toast('Error loading people: ' + e.message); }
+}
+
+function renderPeople() {
+    const list = document.getElementById('people-list');
+    if (!state.people.length) { list.innerHTML = '<li>No people yet.</li>'; return; }
+    list.innerHTML = state.people.map(p => `
+        <li class="flex-between">
+            <span>${esc(p.name)}</span>
+            <button class="btn-sm btn-edit" onclick="editPerson(${p.id}, '${esc(p.name)}')">Edit</button>
+        </li>`).join('');
+}
+
+async function addPerson() {
+    const input = document.getElementById('new-person-name');
+    const name  = input.value.trim();
+    if (!name) return toast('Enter a name.');
+
+    try {
+        await api(API.people, 'POST', { group_id: state.currentGroupId, name });
+        input.value = '';
+        await loadPeople();
+    } catch(e) { toast(e.message); }
+}
+
+async function editPerson(id, oldName) {
+    const newName = prompt('Rename "' + oldName + '" to:', oldName);
+    if (!newName || newName.trim() === oldName) return;
+
+    try {
+        await api(API.people, 'PUT', { id, name: newName.trim() });
+        toast('Name updated!');
+        await refreshGroup();
+    } catch(e) { toast(e.message); }
+}
+
+// ───────────────── EXPENSE FORM ──────────────────────────────
+function updateExpenseForm() {
+    const payerSel  = document.getElementById('expense-payer');
+    const splitDiv  = document.getElementById('expense-split-among');
+
+    payerSel.innerHTML  = state.people.map(p =>
+        `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+
+    splitDiv.innerHTML  = state.people.map(p => `
+        <label>
+            <input type="checkbox" class="split-chk" value="${p.id}" checked> ${esc(p.name)}
+        </label>`).join('');
+}
+
+async function addExpense() {
+    const description = document.getElementById('expense-desc').value.trim();
+    const amount      = parseFloat(document.getElementById('expense-amount').value);
+    const payer_id    = parseInt(document.getElementById('expense-payer').value);
+    const split_among = [...document.querySelectorAll('.split-chk:checked')]
+                            .map(cb => parseInt(cb.value));
+
+    if (!description || isNaN(amount) || amount <= 0)
+        return toast('Enter a valid description and amount.');
+    if (split_among.length === 0)
+        return toast('Select at least one person to split with.');
+
+    try {
+        await api(API.expenses, 'POST', {
+            group_id: state.currentGroupId,
+            description, amount, payer_id, split_among
+        });
+        document.getElementById('expense-desc').value   = '';
+        document.getElementById('expense-amount').value = '';
+        toast('Expense added!');
+        await loadExpenses();
+    } catch(e) { toast(e.message); }
+}
+
+// ───────────────── EXPENSES LOG ──────────────────────────────
+async function loadExpenses() {
+    try {
+        const data = await api(API.expenses + '?group_id=' + state.currentGroupId);
+        state.expenses = data.expenses;
+        renderExpensesLog();
+        renderBalances();
+    } catch(e) { toast('Error loading expenses: ' + e.message); }
+}
+
+function renderExpensesLog() {
+    const list = document.getElementById('expenses-log');
+    if (!state.expenses.length) { list.innerHTML = '<li>No expenses yet.</li>'; return; }
+
+    list.innerHTML = state.expenses.map(e => `
+        <li>
+            <div class="flex-between">
+                <div>
+                    <strong>${esc(e.description)}</strong> — ₹${e.amount.toFixed(2)}<br>
+                    <small style="color:#666;">
+                        Paid by <b>${esc(e.payer_name)}</b> · ${fmtDate(e.created_at)}<br>
+                        Split among: ${e.split_among.map(p => esc(p.name)).join(', ')}
+                    </small>
+                </div>
+                <button class="btn-sm btn-del" onclick="deleteExpense(${e.id})">✕</button>
+            </div>
+        </li>`).join('');
+}
+
+async function deleteExpense(id) {
+    if (!confirm('Delete this expense?')) return;
+    try {
+        await api(API.expenses, 'DELETE', { id });
+        toast('Expense deleted.');
+        await loadExpenses();
+    } catch(e) { toast(e.message); }
+}
+
+// ───────────────── BALANCES (computed client-side) ────────────
+function renderBalances() {
+    const list = document.getElementById('balances-list');
+
+    // Build balance map keyed by person id
+    let bal = {};
+    state.people.forEach(p => bal[p.id] = 0);
+
+    state.expenses.forEach(exp => {
+        if (bal[exp.payer_id] === undefined) return;
+        bal[exp.payer_id] += exp.amount;
+        const share = exp.amount / exp.split_among.length;
+        exp.split_among.forEach(p => {
+            if (bal[p.id] !== undefined) bal[p.id] -= share;
+        });
+    });
+
+    // Separate into debtors (<0) and creditors (>0)
+    let debtors   = state.people.filter(p => bal[p.id] < -0.01)
+                                .map(p => ({ ...p, amount: Math.abs(bal[p.id]) }));
+    let creditors = state.people.filter(p => bal[p.id] >  0.01)
+                                .map(p => ({ ...p, amount: bal[p.id] }));
+
+    if (!debtors.length && !creditors.length) {
+        list.innerHTML = '<li>🎉 Everyone is settled up!</li>';
+        return;
+    }
+
+    let html = '';
+    let i = 0, j = 0;
+
+    while (i < debtors.length && j < creditors.length) {
+        const settle = Math.min(debtors[i].amount, creditors[j].amount);
+        html += `<li><b>${esc(debtors[i].name)}</b> owes <b>${esc(creditors[j].name)}</b>
+                     <span style="color:#e74c3c;font-size:1.05em;"> ₹${settle.toFixed(2)}</span></li>`;
+        debtors[i].amount   -= settle;
+        creditors[j].amount -= settle;
+        if (debtors[i].amount   < 0.01) i++;
+        if (creditors[j].amount < 0.01) j++;
+    }
+
+    list.innerHTML = html;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  HELPERS
+// ═══════════════════════════════════════════════════════════════
+function esc(str) {
+    // Simple XSS-safe escape
+    return String(str)
+        .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+        .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function fmtDate(dateStr) {
+    return new Date(dateStr).toLocaleString('en-IN', {
+        day:'2-digit', month:'short', year:'numeric',
+        hour:'2-digit', minute:'2-digit'
+    });
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════════════════
+loadGroups();
+</script>
+</body>
+</html>
